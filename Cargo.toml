@@ -1,6 +1,6 @@
 [package]
 name = "mailix"
-version = "0.2.8"
+version = "0.3.0"
 edition = "2024"
 description = "Fast, lightweight, IMAP-first desktop mail client"
 license = "MIT"
@@ -40,6 +40,7 @@ sha2 = "0.10"
 rand = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono-tz = "0.10.4"
 
 [features]
 # Software rendering (tiny-skia) is the default: ~40 MB RSS instead of ~140 MB.

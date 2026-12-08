@@ -270,6 +270,8 @@ pub struct App {
     /// Messages whose remote images the user allowed, for this session: going
     /// to another mail and back keeps them loaded instead of asking again.
     pub remote_ok: HashSet<i64>,
+    /// Answers given to meeting invitations, by message id (this session).
+    pub invite_replies: HashMap<i64, crate::calendar::PartStat>,
     /// Reader body (rebuilt when the message, view mode or images change).
     pub reader: Vec<ReaderBlock>,
     /// Text size of the open mail, from its HTML (None: the default).
@@ -337,6 +339,9 @@ pub enum Msg {
     Loaded(i64, Result<Parsed, String>),
     ToggleHtml,
     LoadRemoteImages,
+    /// Answer a meeting invitation: sends the iMIP reply to the organizer.
+    InviteReply(crate::calendar::PartStat),
+    InviteSent(crate::calendar::PartStat, Result<(), String>),
     /// Right-click on an inline image: copy it to the clipboard.
     CopyImage(String),
     ImageCopied(Result<(), String>),
@@ -599,6 +604,7 @@ impl App {
             image_bytes: HashMap::new(),
             remote_images: None,
             remote_ok: HashSet::new(),
+            invite_replies: HashMap::new(),
             reader: Vec::new(),
             body_px: None,
             reader_blocks: Vec::new(),
@@ -1379,6 +1385,71 @@ impl App {
                 self.remote_ok.insert(id);
                 self.remote_images = Some(false);
                 return Task::perform(fetch_images(urls), move |imgs| Msg::RemoteImages(id, imgs));
+            }
+            Msg::InviteReply(partstat) => {
+                let Some(inv) = self.parsed.as_ref().and_then(|p| p.invite.clone()) else { return Task::none() };
+                let (Some(id), Some((acc, s))) = (self.selected, self.current()) else { return Task::none() };
+                let Some(organizer) = inv.organizer.clone().filter(|o| !o.email.is_empty()) else {
+                    self.status = Some(Err("This invitation names no organizer to answer.".into()));
+                    return Task::none();
+                };
+                let me = crate::calendar::Who { name: acc.display_name.clone(), email: acc.email.clone() };
+                let ics = crate::calendar::reply_ics(&inv, &me, partstat);
+                let out = smtp::Outgoing {
+                    to: organizer.email.clone(),
+                    cc: String::new(),
+                    bcc: String::new(),
+                    subject: s.subject.clone(),
+                    body: format!("{}: {}", partstat.label(), inv.summary),
+                    in_reply_to: (!s.message_id.is_empty()).then(|| s.message_id.clone()),
+                    references: None,
+                    attachments: vec![Attachment {
+                        name: "invite.ics".into(),
+                        mime: "text/calendar; method=REPLY".into(),
+                        data: Arc::new(ics.into_bytes()),
+                        content_id: None,
+                        embedded: false,
+                    }],
+                    html: None,
+                    inline: Vec::new(),
+                };
+                let msg = match smtp::build(&acc, &out) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        self.status = Some(Err(err(e)));
+                        return Task::none();
+                    }
+                };
+                self.invite_replies.insert(id, partstat);
+                let _ = self.store.set_answered(id, true);
+                self.refresh();
+                let sent_folder = if acc.save_sent_copy {
+                    self.store.folder_by_role(&acc.id, FolderRole::Sent).ok().flatten()
+                } else {
+                    None
+                };
+                return Task::perform(
+                    async move {
+                        let pw = secret(secrets::smtp_key(&acc.id)).await?;
+                        smtp::send(&acc, &pw, &msg).await?;
+                        if let Some(folder) = sent_folder {
+                            let ipw = secret(secrets::imap_key(&acc.id)).await?;
+                            if let Err(e) = imap::append(&acc, &ipw, &folder, &msg.formatted()).await {
+                                tracing::warn!("saving the invitation reply failed: {e:#}");
+                            }
+                        }
+                        let ipw = secret(secrets::imap_key(&acc.id)).await?;
+                        imap::set_flag(&acc, &ipw, &s.folder, s.uid, "\\Answered", true).await?;
+                        Ok::<_, anyhow::Error>(())
+                    },
+                    move |r| Msg::InviteSent(partstat, r.map_err(err)),
+                );
+            }
+            Msg::InviteSent(partstat, r) => {
+                self.status = Some(match r {
+                    Ok(()) => Ok(format!("{} — the organizer was notified.", partstat.label())),
+                    Err(e) => Err(e),
+                });
             }
             Msg::CopyImage(src) => {
                 let Some(bytes) = self.image_data(&src) else {

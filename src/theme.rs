@@ -189,6 +189,16 @@ pub fn field(theme: &Theme, hot: bool) -> container::Style {
     }
 }
 
+/// A boxed callout inside the reader (meeting invitation).
+pub fn card(theme: &Theme) -> container::Style {
+    let p = theme.extended_palette();
+    container::Style {
+        background: Some(Background::Color(p.background.weak.color)),
+        border: Border { color: p.background.strong.color, width: 1.0, radius: 0.0.into() },
+        ..Default::default()
+    }
+}
+
 pub fn note(theme: &Theme) -> container::Style {
     let p = theme.extended_palette();
     container::Style {

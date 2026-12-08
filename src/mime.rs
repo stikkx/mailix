@@ -47,12 +47,18 @@ pub struct Parsed {
     /// Text size the HTML mostly declares, in px (clamped to something
     /// readable). `None` when the mail does not say.
     pub body_px: Option<f32>,
+    /// A meeting invitation carried by the mail (text/calendar part).
+    pub invite: Option<crate::calendar::Invite>,
 }
 
 impl Parsed {
-    /// Attachments the user should see (not images embedded in the HTML).
+    /// Attachments the user should see: not images embedded in the HTML, and
+    /// not the calendar part, which is shown as an invitation card instead.
     pub fn files(&self) -> impl Iterator<Item = (usize, &Attachment)> {
-        self.attachments.iter().enumerate().filter(|(_, a)| !a.embedded)
+        self.attachments
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.embedded && !a.mime.starts_with("text/calendar"))
     }
 }
 
@@ -85,7 +91,17 @@ pub fn parse(raw: &[u8]) -> Parsed {
         .collect();
     let rich = html.as_deref().map(html_runs).unwrap_or_default();
     let body_px = html.as_deref().and_then(base_font_px);
-    Parsed { html, rich, attachments, body_px }
+    // Invitations arrive as a text/calendar part, sometimes inline and
+    // sometimes as invite.ics.
+    let invite = msg
+        .parts()
+        .find(|p| {
+            p.content_type().is_some_and(|c| {
+                c.ctype().eq_ignore_ascii_case("text") && c.subtype().is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
+            })
+        })
+        .and_then(|p| crate::calendar::parse(&String::from_utf8_lossy(&p.decoded())));
+    Parsed { html, rich, attachments, body_px, invite }
 }
 
 /// HTML → formatted runs. Paragraph structure is kept; layout tables,

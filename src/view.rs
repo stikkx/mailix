@@ -997,6 +997,81 @@ impl App {
         drag_source(row, s.id)
     }
 
+    /// A meeting invitation: the details and the three answers, in one box.
+    fn invite_card<'a>(&'a self, inv: &'a crate::calendar::Invite) -> El<'a> {
+        use crate::calendar::PartStat;
+        let row_of = |key: &'a str, value: String| -> El<'a> {
+            row![muted(key).size(12).width(54), text(value).size(13)].spacing(10).align_y(Alignment::Center).into()
+        };
+        let mut card = Column::new().spacing(7).width(Fill);
+        card = card.push(
+            text(if inv.summary.is_empty() { "Meeting invitation" } else { inv.summary.as_str() })
+                .size(17)
+                .font(SEMIBOLD),
+        );
+        if inv.cancelled {
+            card = card.push(
+                text("The organizer cancelled this meeting.")
+                    .size(12)
+                    .style(|t: &iced::Theme| text::Style { color: Some(t.palette().danger) }),
+            );
+        }
+        let when = inv.when_label();
+        if !when.is_empty() {
+            card = card.push(row_of("When", when));
+        }
+        if !inv.location.is_empty() {
+            card = card.push(row_of("Where", inv.location.clone()));
+        }
+        let organizer = inv.organizer_label();
+        if !organizer.is_empty() {
+            card = card.push(row_of("From", organizer));
+        }
+        if !inv.attendees.is_empty() {
+            let names: Vec<String> = inv
+                .attendees
+                .iter()
+                .take(4)
+                .map(|w| if w.name.is_empty() { w.email.clone() } else { w.name.clone() })
+                .collect();
+            let more = inv.attendees.len().saturating_sub(names.len());
+            let mut guests = names.join(", ");
+            if more > 0 {
+                guests.push_str(&format!(" and {more} more"));
+            }
+            card = card.push(row_of("Guests", format!("{} · {guests}", inv.attendees.len())));
+        }
+        if inv.recurring {
+            card = card.push(muted("This meeting repeats — the details above are for one occurrence.").size(11));
+        }
+
+        let answered = self.selected.and_then(|id| self.invite_replies.get(&id).copied());
+        if inv.answerable() {
+            card = card.push(
+                row![
+                    primary_btn(
+                        if answered == Some(PartStat::Accepted) { "Accepted" } else { "Accept" },
+                        Some(Msg::InviteReply(PartStat::Accepted)),
+                    ),
+                    secondary_btn(
+                        if answered == Some(PartStat::Tentative) { "Tentative" } else { "Maybe" },
+                        Some(Msg::InviteReply(PartStat::Tentative)),
+                    ),
+                    secondary_btn(
+                        if answered == Some(PartStat::Declined) { "Declined" } else { "Decline" },
+                        Some(Msg::InviteReply(PartStat::Declined)),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        if let Some(ps) = answered {
+            card = card.push(muted(format!("You answered {}. The organizer was notified by mail.", ps.label())).size(11));
+        }
+        container(card).padding(14).width(Fill).style(theme::card).into()
+    }
+
     /// Earlier message of a conversation, indented under its newest message.
     fn thread_child<'a>(&'a self, s: &'a Summary, selected: bool) -> El<'a> {
         let from = if s.from_name.is_empty() { s.from_addr.as_str() } else { s.from_name.as_str() };
@@ -1220,6 +1295,9 @@ impl App {
                     .style(theme::note),
                 );
             }
+        }
+        if let Some(inv) = self.parsed.as_ref().and_then(|p| p.invite.as_ref()) {
+            body = body.push(self.invite_card(inv));
         }
         if let Some(sum) = &self.summary {
             body = body.push(container(text(sum).size(13)).padding(14).width(Fill).style(theme::note));

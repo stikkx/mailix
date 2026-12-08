@@ -31,6 +31,9 @@ A fast, lightweight, IMAP-first desktop mail client in Rust for Linux, macOS and
 - **Multi-select**: Ctrl/Cmd-click picks rows in the list, Shift-click or Shift+↑/↓ takes a range; `Del`, `e`,
   `s`, `u`, `1`, `2` and drag-and-drop then act on all picked mail. Esc clears the picks, clicking a row opens it
 - **Folders**: create a folder with the folder-plus button next to an account; Enter creates it, Esc cancels
+- **Meeting invitations**: a `text/calendar` invite (Google, Outlook, Exchange) is shown as a card with
+  title, time, place, organizer and guests, plus **Accept / Maybe / Decline** — the answer is sent to the
+  organizer as the standard iMIP reply and the mail is marked answered. No local calendar is kept.
 - **Tags**: click **Todo** or **Important** in the reader toolbar, or press `1` / `2` — stored as
   Thunderbird-compatible IMAP keywords (`$label4`, `$label1`), so other clients see the same tags. Tagged mail
   gets a coloured chip in the list (hover it for the name).
