@@ -164,6 +164,21 @@ jobs:
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
+          # hdiutil intermittently fails with "Resource busy" when a disk image
+          # with the same volume name was created moments before (the second
+          # and third image of a run). Retry, detaching any leftover volume.
+          dmg() {
+            local src="$1" out="$2"
+            for attempt in 1 2 3; do
+              if hdiutil create -volname "Mailix" -srcfolder "$src" -ov -format UDZO "$out"; then
+                return 0
+              fi
+              echo "hdiutil attempt $attempt failed, retrying"
+              hdiutil detach "/Volumes/Mailix" 2>/dev/null || true
+              sleep 5
+            done
+            return 1
+          }
           sed "s/>0\.1\.0</>$VER</" packaging/macos/Info.plist > Info.plist
           for arch in aarch64 x86_64; do
             mkdir -p "out/$arch/Mailix.app/Contents/MacOS" "out/$arch/Mailix.app/Contents/Resources"
@@ -172,7 +187,7 @@ jobs:
             cp Info.plist "out/$arch/Mailix.app/Contents/Info.plist"
             cp assets/fonts/Inter-LICENSE.txt assets/fonts/lucide-LICENSE.txt "out/$arch/Mailix.app/Contents/Resources/"
             codesign --force --sign - "out/$arch/Mailix.app"
-            hdiutil create -volname "Mailix" -srcfolder "out/$arch" -ov -format UDZO "mailix-$VER-$arch-apple-darwin.dmg"
+            dmg "out/$arch" "mailix-$VER-$arch-apple-darwin.dmg"
           done
           mkdir -p out/universal/Mailix.app/Contents/MacOS out/universal/Mailix.app/Contents/Resources
           lipo -create "bins/mailix-aarch64-apple-darwin" "bins/mailix-x86_64-apple-darwin" -output "out/universal/Mailix.app/Contents/MacOS/mailix"
@@ -180,7 +195,7 @@ jobs:
           cp Info.plist "out/universal/Mailix.app/Contents/Info.plist"
           cp assets/fonts/Inter-LICENSE.txt assets/fonts/lucide-LICENSE.txt "out/universal/Mailix.app/Contents/Resources/"
           codesign --force --sign - "out/universal/Mailix.app"
-          hdiutil create -volname "Mailix" -srcfolder "out/universal" -ov -format UDZO "mailix-$VER-universal.dmg"
+          dmg "out/universal" "mailix-$VER-universal.dmg"
 
       - name: Upload DMGs
         uses: actions/upload-artifact@v4
