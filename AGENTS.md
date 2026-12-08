@@ -78,6 +78,12 @@ the doc comment on each test.
 - LanguageTool offsets are UTF-16 code units; convert to bytes (`grammar::parse`).
 - Gmail/Outlook don't show `data:` images: signatures are sent as `cid:` inline parts (`multipart/related`).
 
+## Gotchas
+
+- Unit tests must not depend on the machine's timezone: CI runs in UTC, so an
+  assertion written in Berlin time passes locally and fails there. Compare
+  instants in UTC, or derive the expected string through `Local` in the test.
+
 ## Before you say "done"
 
 1. `cargo build` with 0 warnings, `cargo test` green; e2e when you touched IMAP/SMTP.

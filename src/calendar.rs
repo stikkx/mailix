@@ -378,11 +378,17 @@ TRIGGER:-PT15M\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\
         assert_eq!(organizer.name, "Anna Weiß");
         assert_eq!(organizer.email, "anna@qwellco.de");
         assert_eq!(inv.attendees.len(), 2);
-        // 14:00 Berlin in December is 13:00 UTC.
+        // 14:00 Berlin in December is 13:00 UTC - asserted in UTC so the test
+        // does not depend on the zone the test machine runs in.
         let start = inv.start.expect("start");
         assert_eq!(start.at.format("%H:%M").to_string(), "13:00");
         assert!(!start.all_day);
-        assert_eq!(inv.when_label(), "Tue 08 Dec 2026, 14:00–15:00");
+        let s = start.at.with_timezone(&Local);
+        let e = inv.end.expect("end").at.with_timezone(&Local);
+        assert_eq!(
+            inv.when_label(),
+            format!("{}, {}–{}", s.format("%a %d %b %Y"), s.format("%H:%M"), e.format("%H:%M"))
+        );
     }
 
     #[test]
@@ -394,7 +400,13 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         let inv = parse(ics).expect("an event");
         let start = inv.start.expect("start");
         assert!(start.all_day);
-        assert_eq!(inv.when_label(), "Tue 08 Dec 2026 – Wed 09 Dec 2026, all day");
+        let first = start.at.with_timezone(&Local);
+        let last = inv.end.expect("end").at.with_timezone(&Local) - Duration::days(1);
+        assert_eq!(
+            inv.when_label(),
+            format!("{} – {}, all day", first.format("%a %d %b %Y"), last.format("%a %d %b %Y")),
+            "the last day, not the day after"
+        );
         assert!(inv.summary.ends_with("across lines"), "{:?}", inv.summary);
     }
 
