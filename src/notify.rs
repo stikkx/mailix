@@ -15,8 +15,9 @@ pub struct NewMail {
 
 /// Widest line we emit, in characters. Daemons wrap further if needed.
 const WIDTH: usize = 64;
-/// How many preview lines a single-message notification carries.
-const PREVIEW_LINES: usize = 3;
+/// How many preview lines a single-message notification carries. Enough for a
+/// greeting plus a verification code, which is what people read a popup for.
+const PREVIEW_LINES: usize = 6;
 /// How many messages are listed when several arrive at once.
 const LISTED: usize = 4;
 
@@ -26,9 +27,20 @@ pub fn format(account: &str, new: &[NewMail], with_preview: bool) -> (String, St
         [] => ("Mailix".to_string(), sanitize(account)),
         [one] => {
             let mut body = one.subject.clone();
-            if with_preview && !one.preview.is_empty() {
-                body.push_str("\n\n");
-                body.push_str(&wrap(&one.preview, WIDTH, PREVIEW_LINES));
+            if with_preview {
+                // A verification code is the whole point of most such mails,
+                // and it is often below the greeting: hoist it to the top so a
+                // truncated popup still shows it.
+                if let Some(code) = verification_code(&one.preview) {
+                    body.push_str(&format!("\n\nCode: {code}"));
+                    if !one.preview.is_empty() {
+                        body.push_str("\n\n");
+                        body.push_str(&wrap(&one.preview, WIDTH, PREVIEW_LINES));
+                    }
+                } else if !one.preview.is_empty() {
+                    body.push_str("\n\n");
+                    body.push_str(&wrap(&one.preview, WIDTH, PREVIEW_LINES));
+                }
             }
             (sanitize(&one.from), sanitize(&body))
         }
@@ -41,6 +53,62 @@ pub fn format(account: &str, new: &[NewMail], with_preview: bool) -> (String, St
             (sanitize(&format!("{} new messages · {account}", many.len())), sanitize(&lines.join("\n")))
         }
     }
+}
+
+/// The code a two-factor mail is about, if the body contains one.
+///
+/// Only two shapes count: a line that is nothing but the code (how such mails
+/// usually present it, often in a large font), or a line that names itself
+/// ("your verification code is 482913"). That keeps order numbers and phone
+/// numbers out of the popup.
+fn verification_code(text: &str) -> Option<String> {
+    const WORDS: [&str; 7] = ["code", "pin", "otp", "passcode", "verification", "verify", "token"];
+    for line in text.lines().take(40) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let named = {
+            let lower = line.to_ascii_lowercase();
+            WORDS.iter().any(|w| lower.contains(w))
+        };
+        let words: Vec<&str> = line
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | '(' | ')' | '[' | ']'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let alone = words.len() == 1;
+        for word in words {
+            let candidate = word.trim_matches(|c: char| !c.is_alphanumeric());
+            if let Some(code) = code_shape(candidate, named, alone) {
+                return Some(code);
+            }
+        }
+        // "482 913" and "482-913": two or three digit groups on their own line.
+        if !named {
+            let compact: String = line.chars().filter(|c| c.is_ascii_digit() || *c == ' ' || *c == '-').collect();
+            let groups: Vec<&str> = compact.split([' ', '-']).filter(|g| !g.is_empty()).collect();
+            if groups.len() == 2 && groups.iter().all(|g| g.len() == 3) {
+                return Some(groups.concat());
+            }
+        }
+    }
+    None
+}
+
+/// A single token that reads as a one-time code. `named` means its line says
+/// what it is, `alone` that it is the only thing on the line — a bare number
+/// needs at least one of those, so "Order 12345678 shipped" stays quiet.
+fn code_shape(token: &str, named: bool, alone: bool) -> Option<String> {
+    if !(4..=8).contains(&token.len()) {
+        return None;
+    }
+    let digits = token.chars().filter(|c| c.is_ascii_digit()).count();
+    let letters = token.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    if digits == token.len() {
+        return (named || alone).then(|| token.to_string());
+    }
+    // Mixed letters and digits, e.g. "A1B2C3": always a code shape.
+    (digits > 0 && letters > 0 && digits + letters == token.len()).then(|| token.to_ascii_uppercase())
 }
 
 /// Greedy word wrap. Re-flows the text so every line is filled up to `width`,
@@ -144,6 +212,34 @@ mod tests {
         assert_eq!(lines[0], "Hi");
         assert_eq!(lines[1].chars().count(), 10);
         assert!(!wrapped.ends_with('…'), "nothing was cut: {wrapped:?}");
+    }
+
+    #[test]
+    fn a_verification_code_is_hoisted_above_the_greeting() {
+        let (_, body) = format(
+            "Work",
+            &[mail(
+                "GitHub",
+                "Your one-time code",
+                "Hi Tom,\n\nYour verification code is 482913.\nIt expires in 10 minutes.",
+            )],
+            true,
+        );
+        assert!(body.starts_with("Your one-time code\n\nCode: 482913\n\n"), "{body}");
+        assert!(body.contains("It expires in 10"), "the body follows the code: {body}");
+        assert!(body.contains("minutes."), "{body}");
+    }
+
+    #[test]
+    fn codes_are_recognised_in_the_usual_shapes() {
+        assert_eq!(verification_code("Your code is 482913"), Some("482913".into()));
+        assert_eq!(verification_code("482 913"), Some("482913".into()), "spaced digits");
+        assert_eq!(verification_code("Passcode: A1B2C3"), Some("A1B2C3".into()), "mixed alnum");
+        assert_eq!(verification_code("code: 7391"), Some("7391".into()), "short but named");
+        // Not codes:
+        assert_eq!(verification_code("Order 12345678 shipped today"), None, "order number");
+        assert_eq!(verification_code("Call +49 171 1234567"), None, "phone number");
+        assert_eq!(verification_code("Invoice 2026 due"), None, "year");
     }
 
     #[test]

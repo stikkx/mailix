@@ -130,7 +130,8 @@ pub struct NewMessage {
     pub tags: u8,
     pub attachments: Vec<String>,
     pub preview: String,
-    /// First lines of the body for the new-mail notification (not stored).
+    /// First lines of the body for the new-mail notification (not stored):
+    /// up to twelve lines, from which the popup takes what it shows.
     pub preview_lines: String,
     pub body_text: String,
     /// Full RFC 5322 source (HTML, attachments). Empty if not downloaded.
@@ -254,6 +255,14 @@ fn summary_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
+        // The sync threads and the UI share one connection: a write should not
+        // make a read fail, and normal sync is enough for a mail cache.
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -16000;",
+        )?;
         init_db(&conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)) })
     }

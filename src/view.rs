@@ -408,6 +408,12 @@ fn hl_format(h: &Hl, t: &iced::Theme) -> iced::advanced::text::highlighter::Form
 
 impl App {
     pub fn view(&self) -> El<'_> {
+        if !FIRST_FRAME.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && std::env::var_os("MAILIX_TIMINGS").is_some()
+        {
+            let start = *BOOT_START.get_or_init(std::time::Instant::now);
+            tracing::info!("startup: first frame at {} ms", start.elapsed().as_millis());
+        }
         let main: El<'_> = match &self.screen {
             Screen::Mail => row![self.list_pane(), vr(), self.reader()].into(),
             Screen::Compose(c) => self.composer(c),

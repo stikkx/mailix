@@ -441,8 +441,8 @@ pub fn parse_raw(raw: &[u8]) -> Option<NewMessage> {
     let preview: String = body_lines().collect::<Vec<_>>().join(" ").chars().take(160).collect();
     // Notifications show these as separate lines, the way the mail was written.
     let preview_lines: String = body_lines()
-        .take(3)
-        .map(|l| l.chars().take(120).collect::<String>())
+        .take(12)
+        .map(|l| l.chars().take(160).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n");
     let attachments = msg

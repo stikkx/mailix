@@ -295,6 +295,22 @@ pub struct App {
     pub screen: Screen,
 }
 
+/// Startup phases are logged with `MAILIX_TIMINGS=1` (visible with
+/// `RUST_LOG=mailix=info`), to keep an eye on how long the window takes.
+pub(crate) static BOOT_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+pub(crate) static FIRST_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TIMINGS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn timings() -> bool {
+    *TIMINGS.get_or_init(|| std::env::var_os("MAILIX_TIMINGS").is_some())
+}
+
+fn phase(start: std::time::Instant, what: &str) {
+    if timings() {
+        tracing::info!("startup: {what} at {} ms", start.elapsed().as_millis());
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     ThemeMode(Mode),
@@ -307,6 +323,8 @@ pub enum Msg {
     Tick,
     // mail
     SyncAll,
+    /// Inbox only, for the moment the window appears.
+    SyncInboxAll,
     Synced(String, Result<imap::SyncReport, String>),
     /// IDLE: the server reported a change in this account's inbox.
     InboxChanged(String),
@@ -535,14 +553,19 @@ async fn secret(key: String) -> anyhow::Result<String> {
 
 impl App {
     pub fn boot() -> (Self, Task<Msg>) {
+        let start = *BOOT_START.get_or_init(std::time::Instant::now);
+        phase(start, "process up");
         let paths = crate::config::paths().expect("no home directory");
         std::fs::create_dir_all(&paths.data_dir).expect("cannot create data dir");
         let (cfg, status) = match Config::load() {
             Ok(c) => (c, None),
             Err(e) => (Config::default(), Some(Err(format!("Config error: {e:#}")))),
         };
+        phase(start, "config loaded");
         let store = Store::open(&paths.data_dir.join("mail.db")).expect("cannot open database");
+        phase(start, "database open");
         let search = Search::open(&paths.data_dir.join("index")).expect("cannot open search index");
+        phase(start, "search index open");
         let first_run = cfg.accounts.is_empty();
         let mut app = App {
             cfg,
@@ -592,12 +615,21 @@ impl App {
         app.collapsed = app.cfg.collapsed.iter().cloned().collect();
         app.favorites = app.cfg.favorites.iter().cloned().collect();
         app.reload_folders();
+        phase(start, "folders loaded");
         app.reload_list();
+        phase(start, "list loaded");
         let mut tasks = vec![iced::system::theme().map(Msg::ThemeMode)];
         if first_run {
             app.screen = Screen::Settings(Box::new(app.settings_state()));
         } else {
-            tasks.push(Task::done(Msg::SyncAll));
+            // Only the inbox at launch: a full sync of every folder makes the
+            // first seconds feel slow (one round trip per folder, all sharing
+            // the database connection with the UI). It follows shortly after.
+            tasks.push(Task::done(Msg::SyncInboxAll));
+            tasks.push(Task::perform(
+                async { tokio::time::sleep(Duration::from_secs(15)).await },
+                |_| Msg::SyncAll,
+            ));
         }
         (app, Task::batch(tasks))
     }
@@ -822,12 +854,22 @@ impl App {
         let id = acc.id.clone();
         Task::perform(
             async move {
+                let started = std::time::Instant::now();
                 let pw = secret(secrets::imap_key(&acc.id)).await?;
-                if inbox_only {
+                let r = if inbox_only {
                     imap::sync_inbox(&acc, &pw, &store, &search).await
                 } else {
                     imap::sync_account(&acc, &pw, &store, &search).await
+                };
+                if timings() {
+                    tracing::info!(
+                        "startup: {} sync of {} took {} ms",
+                        if inbox_only { "inbox" } else { "full" },
+                        acc.name,
+                        started.elapsed().as_millis()
+                    );
                 }
+                r
             },
             move |r| Msg::Synced(id.clone(), r.map_err(err)),
         )
@@ -1249,6 +1291,10 @@ impl App {
             Msg::Tick | Msg::SyncAll => {
                 let accs = self.cfg.accounts.clone();
                 return Task::batch(accs.into_iter().map(|a| self.sync(a)));
+            }
+            Msg::SyncInboxAll => {
+                let accs = self.cfg.accounts.clone();
+                return Task::batch(accs.into_iter().map(|a| self.sync_with(a, true)));
             }
             Msg::Synced(id, r) => {
                 self.syncing.remove(&id);
