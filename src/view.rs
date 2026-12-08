@@ -14,6 +14,10 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Font, Length};
 
 type El<'a> = Element<'a, Msg>;
 
+/// Largest box a mail image may take, however it is declared.
+const MAX_IMAGE_W: u32 = 760;
+const MAX_IMAGE_H: u32 = 560;
+
 pub const UI: Font = Font::with_name("Inter");
 const BOLD: Font = Font { weight: iced::font::Weight::Bold, ..UI };
 const SEMIBOLD: Font = Font { weight: iced::font::Weight::Semibold, ..UI };
@@ -1231,14 +1235,23 @@ impl App {
                     .on_action(move |a| Msg::ReaderAction(i, a))
                     .highlight_with::<RunHighlighter>(settings.clone(), hl_format)
                     .padding(0)
-                    .size(14)
+                    // The mail's own size, kept readable; 14 otherwise.
+                    .size(self.body_px.map(|px| px.clamp(12.0, 17.0)).unwrap_or(14.0))
                     .line_height(1.5)
                     .style(theme::reader)
                     .into(),
-                ReaderBlock::Image { src, link } => match self.images.get(src) {
+                ReaderBlock::Image { src, link, width, height } => match self.images.get(src) {
                     None => El::from(Space::new()),
                     Some(h) => {
                         let img = iced::widget::image(h.clone()).content_fit(iced::ContentFit::ScaleDown);
+                        // The mail's own size, like a browser: a 2x logo is
+                        // declared at half its pixel width. Without it the
+                        // image takes its full pixel size and looks huge.
+                        let img = match (width, height) {
+                            (Some(w), _) => img.width(Length::Fixed((*w).min(MAX_IMAGE_W) as f32)),
+                            (None, Some(h)) => img.height(Length::Fixed((*h).min(MAX_IMAGE_H) as f32)),
+                            _ => img,
+                        };
                         // Right-click copies the image (the click stays with the
                         // link button below).
                         let img = iced::widget::mouse_area(img).on_right_press(Msg::CopyImage(src.clone()));

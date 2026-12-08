@@ -217,7 +217,7 @@ pub struct ContactsView {
 /// One piece of the reader body: selectable text or an image.
 pub enum ReaderBlock {
     Text { content: text_editor::Content, settings: crate::view::HlSettings },
-    Image { src: String, link: Option<String> },
+    Image { src: String, link: Option<String>, width: Option<u32>, height: Option<u32> },
 }
 
 /// One visible line of the message list.
@@ -267,8 +267,13 @@ pub struct App {
     pub image_bytes: HashMap<String, Vec<u8>>,
     /// Remote images: None = blocked, Some(false) = loading, Some(true) = loaded.
     pub remote_images: Option<bool>,
+    /// Messages whose remote images the user allowed, for this session: going
+    /// to another mail and back keeps them loaded instead of asking again.
+    pub remote_ok: HashSet<i64>,
     /// Reader body (rebuilt when the message, view mode or images change).
     pub reader: Vec<ReaderBlock>,
+    /// Text size of the open mail, from its HTML (None: the default).
+    pub body_px: Option<f32>,
     reader_blocks: Vec<mime::Block>,
     pub mods: keyboard::Modifiers,
     /// Collapsed sidebar sections (account ids / folder keys).
@@ -593,7 +598,9 @@ impl App {
             images: HashMap::new(),
             image_bytes: HashMap::new(),
             remote_images: None,
+            remote_ok: HashSet::new(),
             reader: Vec::new(),
+            body_px: None,
             reader_blocks: Vec::new(),
             mods: keyboard::Modifiers::default(),
             collapsed: HashSet::new(),
@@ -900,6 +907,7 @@ impl App {
             }],
             _ => Vec::new(),
         };
+        self.body_px = self.parsed.as_ref().and_then(|p| p.body_px);
         self.reader = blocks
             .iter()
             .map(|b| match b {
@@ -907,7 +915,12 @@ impl App {
                     content: text_editor::Content::with_text(text),
                     settings: crate::view::HlSettings(Arc::new(lines.clone()), !links.is_empty()),
                 },
-                mime::Block::Image { src, link } => ReaderBlock::Image { src: src.clone(), link: link.clone() },
+                mime::Block::Image { src, link, width, height } => ReaderBlock::Image {
+                    src: src.clone(),
+                    link: link.clone(),
+                    width: *width,
+                    height: *height,
+                },
             })
             .collect();
         self.reader_blocks = blocks;
@@ -1342,8 +1355,15 @@ impl App {
                                 self.image_bytes.insert(src.clone(), bytes.clone());
                                 self.images.insert(src, image::Handle::from_bytes(bytes));
                             }
+                            let urls = p.remote_images();
                             self.parsed = Some(p);
                             self.rebuild_reader();
+                            // The user already allowed images for this mail:
+                            // fetch them again rather than making them click.
+                            if !urls.is_empty() && self.remote_ok.contains(&id) {
+                                self.remote_images = Some(false);
+                                return Task::perform(fetch_images(urls), move |imgs| Msg::RemoteImages(id, imgs));
+                            }
                         }
                         Err(e) => self.status = Some(Err(format!("Could not load message: {e}"))),
                     }
@@ -1356,6 +1376,7 @@ impl App {
             Msg::LoadRemoteImages => {
                 let (Some(p), Some(id)) = (&self.parsed, self.selected) else { return Task::none() };
                 let urls = p.remote_images();
+                self.remote_ok.insert(id);
                 self.remote_images = Some(false);
                 return Task::perform(fetch_images(urls), move |imgs| Msg::RemoteImages(id, imgs));
             }

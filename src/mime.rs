@@ -35,6 +35,8 @@ pub struct Run {
     pub text_color: Option<[u8; 3]>,
     /// `src` of an <img>; `text` holds its alt text.
     pub image: Option<String>,
+    /// Width and height the HTML declares for that image (`width=`, CSS).
+    pub image_size: Option<(Option<u32>, Option<u32>)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -42,6 +44,9 @@ pub struct Parsed {
     pub html: Option<String>,
     pub rich: Vec<Run>,
     pub attachments: Vec<Attachment>,
+    /// Text size the HTML mostly declares, in px (clamped to something
+    /// readable). `None` when the mail does not say.
+    pub body_px: Option<f32>,
 }
 
 impl Parsed {
@@ -79,7 +84,8 @@ pub fn parse(raw: &[u8]) -> Parsed {
         })
         .collect();
     let rich = html.as_deref().map(html_runs).unwrap_or_default();
-    Parsed { html, rich, attachments }
+    let body_px = html.as_deref().and_then(base_font_px);
+    Parsed { html, rich, attachments, body_px }
 }
 
 /// HTML → formatted runs. Paragraph structure is kept; layout tables,
@@ -93,6 +99,7 @@ pub fn html_runs(html: &str) -> Vec<Run> {
     let Ok(lines) = html2text::config::rich().use_doc_css().raw_mode(true).lines_from_read(html.as_bytes(), 10_000) else {
         return Vec::new();
     };
+    let sizes = image_sizes(&html);
     let mut runs: Vec<Run> = Vec::new();
     let mut blank = 0;
     for line in lines {
@@ -127,6 +134,7 @@ pub fn html_runs(html: &str) -> Vec<Run> {
                     A::Link(url) => r.link = Some(url.clone()),
                     A::Image(src) => {
                         r.image = Some(src.clone());
+                        r.image_size = sizes.get(src).copied();
                         r.text = r.text.trim().trim_matches(NO_ALT).to_string();
                     }
                     A::Strong => r.strong = true,
@@ -231,7 +239,7 @@ pub enum Block {
         /// (line, byte range, url)
         links: Vec<(usize, std::ops::Range<usize>, String)>,
     },
-    Image { src: String, link: Option<String> },
+    Image { src: String, link: Option<String>, width: Option<u32>, height: Option<u32> },
 }
 
 impl Block {
@@ -304,7 +312,8 @@ pub fn blocks(runs: &[Run], available: impl Fn(&str) -> bool) -> Vec<Block> {
         if let Some(src) = &r.image {
             if available(src) {
                 cur.flush(&mut out);
-                out.push(Block::Image { src: src.clone(), link: r.link.clone() });
+                let (width, height) = r.image_size.unwrap_or((None, None));
+                out.push(Block::Image { src: src.clone(), link: r.link.clone(), width, height });
             } else if !r.text.is_empty() {
                 cur.push(&format!("[{}]", r.text), Some(Hl::Muted), r.link.as_deref());
             }
@@ -333,26 +342,71 @@ pub fn blocks(runs: &[Run], available: impl Fn(&str) -> bool) -> Vec<Block> {
 pub const NO_ALT: char = '\u{2060}';
 
 /// html2text only annotates <strong>/<em>; mail uses <b>/<i> everywhere.
+/// The text size the mail declares most often, in px. Designers set it per
+/// element (body, td, p), so the commonest value is the mail's own size; we
+/// only use it to avoid drawing a 12px letter in 14px and vice versa.
+fn base_font_px(html: &str) -> Option<f32> {
+    let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for (i, _) in html.to_ascii_lowercase().match_indices("font-size:") {
+        let v = &html[i + 10..];
+        let v = v.trim_start();
+        let digits: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let rest = v[digits.len()..].trim_start();
+        if !rest.starts_with("px") {
+            continue;
+        }
+        if let Ok(px) = digits.parse::<f32>()
+            && (8.0..=32.0).contains(&px)
+        {
+            *counts.entry(px.round() as u32).or_default() += 1;
+        }
+    }
+    counts.into_iter().max_by_key(|&(_, n)| n).map(|(px, _)| px as f32)
+}
+
+/// A pixel length declared on a tag: an attribute (`width=`) or CSS
+/// (`width:`), never `max-width` or `data-width`. Percentages are ignored.
+fn tag_px(tag: &str, key: &str) -> Option<u32> {
+    for (i, _) in tag.match_indices(key) {
+        if tag[..i].ends_with(['-', '_']) {
+            continue;
+        }
+        let v = tag[i + key.len()..].trim_start_matches(['=', ':', ' ', '"', '\'']);
+        let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
+        let unit = &v[digits.len()..];
+        if !digits.is_empty() && !unit.starts_with('%') {
+            return digits.parse().ok();
+        }
+    }
+    None
+}
+
 /// An `<img>` declared at most 24px wide or high.
 fn tiny_image(tag: &str) -> bool {
-    let num = |key: &str| -> Option<u32> {
-        let mut found = None;
-        for (i, _) in tag.match_indices(key) {
-            // Attribute (`width=`) or CSS (`width:`) — not `max-width`, `data-width`.
-            if tag[..i].ends_with(['-', '_']) {
-                continue;
-            }
-            let v = tag[i + key.len()..].trim_start_matches(['=', ':', ' ', '"', '\'']);
-            let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
-            let unit = &v[digits.len()..];
-            if !digits.is_empty() && !unit.starts_with('%') {
-                found = digits.parse().ok();
-                break;
-            }
+    tag_px(tag, "width").is_some_and(|w| w <= 24) || tag_px(tag, "height").is_some_and(|h| h <= 24)
+}
+
+/// The size each `<img>` declares, keyed by src. Mails size their logos and
+/// banners here; without it every image is drawn at its pixel size, which is
+/// twice too big for the 2x assets mail designers ship.
+fn image_sizes(html: &str) -> std::collections::HashMap<String, (Option<u32>, Option<u32>)> {
+    let mut out = std::collections::HashMap::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("<img").or_else(|| rest.find("<IMG")) {
+        rest = &rest[i..];
+        let end = rest.find('>').unwrap_or(rest.len());
+        let tag = rest[..end].to_ascii_lowercase();
+        let src = tag
+            .match_indices("src=")
+            .next()
+            .map(|(i, _)| tag[i + 4..].trim_start_matches(['"', '\'']).split(['"', '\'', ' ', '>']).next().unwrap_or("").to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(src) = src {
+            out.insert(src, (tag_px(&tag, "width"), tag_px(&tag, "height")));
         }
-        found
-    };
-    num("width").is_some_and(|w| w <= 24) || num("height").is_some_and(|h| h <= 24)
+        rest = &rest[(end + 1).min(rest.len())..];
+    }
+    out
 }
 
 fn normalize_tags(html: &str) -> String {
@@ -526,7 +580,7 @@ Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n\
         assert_eq!(links, &vec![(2, 4..8, "https://x.y".to_string())]);
         assert_eq!(b[0].link_at(2, 5), Some("https://x.y"));
         assert_eq!(b[0].link_at(2, 1), None);
-        assert_eq!(b[1], Block::Image { src: "cid:a".into(), link: None });
+        assert_eq!(b[1], Block::Image { src: "cid:a".into(), link: None, width: None, height: None });
         // Remote image without alt is hidden while blocked.
         let Block::Text { text, .. } = &b[2] else { panic!() };
         assert_eq!(text, "end");
@@ -538,6 +592,35 @@ Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n\
         let imgs: Vec<_> = runs.iter().filter_map(|r| r.image.clone()).collect();
         assert_eq!(imgs, vec!["cid:x", "https://t/p.gif"], "{runs:?}");
         assert!(runs.iter().filter(|r| r.image.is_some()).all(|r| r.text.is_empty()));
+    }
+
+    #[test]
+    fn the_body_size_is_the_one_the_mail_uses_most() {
+        // A typical marketing mail: body 13px, a 11px footer, one 24px heading.
+        let html = "<body style=\"font-size: 13px\"><p style=\"font-size:13px\">a</p><div style=\"font-size: 11px\">footer</div><h1 style=\"font-size:24px\">t</h1><span style=\"font-size:13px\">b</span></body>";
+        assert_eq!(base_font_px(html), Some(13.0));
+        assert_eq!(base_font_px("<p>no sizes</p>"), None);
+        assert_eq!(base_font_px("<p style=\"font-size:120%\">relative</p>"), None, "percentages are ignored");
+        assert_eq!(base_font_px("<p style=\"font-size:2px\">nonsense</p>"), None, "unreadable sizes are ignored");
+    }
+
+    #[test]
+    fn images_keep_the_size_the_mail_declares() {
+        let html = "<p>a</p><img src=\"https://x/logo.png\" width=\"200\" height=\"60\" alt=\"logo\"><img src=\"https://x/banner.png\" style=\"width: 400px; height: 90px\" alt=\"banner\"><img src=\"https://x/full.png\" style=\"width: 100%\" alt=\"full\">";
+        let runs = html_runs(html);
+        let sizes: Vec<Option<(Option<u32>, Option<u32>)>> =
+            runs.iter().filter(|r| r.image.is_some()).map(|r| r.image_size).collect();
+        assert_eq!(sizes.len(), 3, "all three images survive: {runs:?}");
+        assert_eq!(sizes[0], Some((Some(200), Some(60))), "attributes");
+        assert_eq!(sizes[1], Some((Some(400), Some(90))), "inline CSS");
+        assert_eq!(sizes[2], Some((None, None)), "percentages are ignored");
+
+        let blocks = blocks(&runs, |_| true);
+        let image = blocks.iter().find_map(|b| match b {
+            Block::Image { width, height, .. } => Some((*width, *height)),
+            _ => None,
+        });
+        assert_eq!(image, Some((Some(200), Some(60))), "the first image keeps its size");
     }
 
     #[test]
