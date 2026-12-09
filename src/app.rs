@@ -2082,12 +2082,7 @@ impl App {
             Msg::PickSuggestion(field, addr) => {
                 if let Screen::Compose(c) = &mut self.screen {
                     let f = field_mut(c, field);
-                    let (mut chips, tail) = addr_parts_owned(f);
-                    if !tail.trim().is_empty() {
-                        chips.push(tail);
-                    }
-                    chips.push(addr);
-                    *f = addr_text(&chips, "");
+                    *f = addr_pick(f, &addr);
                     c.suggestions.clear();
                 }
             }
@@ -3244,6 +3239,14 @@ pub fn addr_text(chips: &[String], tail: &str) -> String {
     }
 }
 
+/// Adds the picked suggestion to the recipient line. What was being typed was
+/// the search for that suggestion, not a recipient, so it is replaced.
+fn addr_pick(text: &str, addr: &str) -> String {
+    let (mut chips, _typed) = addr_parts_owned(text);
+    chips.push(addr.to_string());
+    addr_text(&chips, "")
+}
+
 /// Moves chip `idx` from `src` to the end of `dst` (pure, for tests).
 fn addr_move_parts(src: &str, dst: &str, idx: usize) -> Option<(String, String)> {
     let (chips, tail) = addr_parts(src);
@@ -3394,6 +3397,17 @@ pub fn short_date(ts: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picking_a_suggestion_replaces_the_typed_search() {
+        let picked = "Thorsten Bunsmann <gitlab@qwellcode.de>";
+        assert_eq!(addr_pick("thorsten", picked), "Thorsten Bunsmann <gitlab@qwellcode.de>, ");
+        // Earlier recipients survive, only the tail (the search) is replaced.
+        assert_eq!(
+            addr_pick("anna@example.com, thorsten", picked),
+            "anna@example.com, Thorsten Bunsmann <gitlab@qwellcode.de>, "
+        );
+    }
 
     #[test]
     fn shift_ranges_run_in_both_directions() {

@@ -102,7 +102,9 @@ fn unquote_name(name: &str) -> String {
 /// The text a composer field shows for one recipient: names containing
 /// separators are quoted ("Arning, Fabian <…>") so the text parses back.
 pub fn mailbox_text(name: &str, addr: &str) -> String {
-    if name.trim().is_empty() {
+    // Address books that store the address as the name would otherwise render
+    // "a@b <a@b>".
+    if name.trim().is_empty() || name.trim().eq_ignore_ascii_case(addr.trim()) {
         return addr.to_string();
     }
     if name.contains([',', ';', '"', '<', '>', '\\']) {
@@ -267,6 +269,13 @@ pub async fn send(acc: &AccountConfig, password: &str, msg: &lettre::Message) ->
 mod tests {
     use super::*;
     use crate::config::Preset;
+
+    #[test]
+    fn a_name_that_is_the_address_is_not_repeated() {
+        assert_eq!(mailbox_text("", "a@b.de"), "a@b.de");
+        assert_eq!(mailbox_text("a@b.de", "a@b.de"), "a@b.de", "no \"a@b.de <a@b.de>\"");
+        assert_eq!(mailbox_text("Anna", "a@b.de"), "Anna <a@b.de>");
+    }
 
     #[test]
     fn parses_display_names_with_separators() {
